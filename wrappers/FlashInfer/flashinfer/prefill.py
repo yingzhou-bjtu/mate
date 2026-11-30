@@ -6,9 +6,23 @@ from typing import Any
 
 import torch
 
-from mate.mha_interface import flash_attn_varlen_func, get_scheduler_metadata
+from mate.mha_interface import (
+    flash_attn_varlen_func,
+    flash_attn_with_kvcache,
+    get_scheduler_metadata,
+)
 
-__all__ = ["BatchPrefillWithRaggedKVCacheWrapper"]
+from ._paged import (
+    as_int32_tensor,
+    build_paged_metadata,
+    make_window_size,
+    unpack_paged_kv_cache,
+)
+
+__all__ = [
+    "BatchPrefillWithPagedKVCacheWrapper",
+    "BatchPrefillWithRaggedKVCacheWrapper",
+]
 
 
 def _torch_dtype(value: str | torch.dtype) -> torch.dtype:
@@ -305,6 +319,135 @@ class BatchPrefillWithRaggedKVCacheWrapper:
             )
         if rope_scale is not None or rope_theta is not None:
             raise NotImplementedError("RoPE in the prefill wrapper is not supported")
+
+    def end_forward(self) -> None:
+        return None
+
+
+class BatchPrefillWithPagedKVCacheWrapper:
+    """FlashInfer-compatible paged prefill backed by MATE attention."""
+
+    def __init__(
+        self,
+        float_workspace_buffer: torch.Tensor,
+        kv_layout: str = "NHD",
+        use_cuda_graph: bool = False,
+        qo_indptr_buf: torch.Tensor | None = None,
+        paged_kv_indptr_buf: torch.Tensor | None = None,
+        paged_kv_indices_buf: torch.Tensor | None = None,
+        paged_kv_last_page_len_buf: torch.Tensor | None = None,
+        use_tensor_cores: bool = False,
+        backend: str = "auto",
+        **kwargs,
+    ) -> None:
+        if kv_layout != "NHD":
+            raise NotImplementedError("MATE paged prefill currently supports NHD")
+        del float_workspace_buffer, use_cuda_graph, use_tensor_cores, backend, kwargs
+        self._qo_indptr_buf = qo_indptr_buf
+        self._paged_kv_indptr_buf = paged_kv_indptr_buf
+        self._paged_kv_indices_buf = paged_kv_indices_buf
+        self._paged_kv_last_page_len_buf = paged_kv_last_page_len_buf
+        self._planned = False
+
+    def plan(
+        self,
+        qo_indptr: torch.Tensor,
+        paged_kv_indptr: torch.Tensor,
+        paged_kv_indices: torch.Tensor,
+        paged_kv_last_page_len: torch.Tensor,
+        num_qo_heads: int,
+        num_kv_heads: int,
+        head_dim_qk: int,
+        page_size: int,
+        causal: bool = False,
+        pos_encoding_mode: str = "NONE",
+        window_left: int = -1,
+        logits_soft_cap: float | None = None,
+        sm_scale: float | None = None,
+        q_data_type: torch.dtype | None = None,
+        data_type: torch.dtype | None = None,
+        non_blocking: bool = True,
+        **kwargs,
+    ) -> None:
+        del num_qo_heads, num_kv_heads, head_dim_qk, q_data_type, data_type
+        del non_blocking, kwargs
+        if pos_encoding_mode != "NONE":
+            raise NotImplementedError(
+                "MATE paged prefill does not apply positional encoding"
+            )
+
+        device = qo_indptr.device
+        self._qo_indptr = as_int32_tensor(qo_indptr, device=device)
+        self._paged_kv_indptr = as_int32_tensor(paged_kv_indptr, device=device)
+        self._paged_kv_indices = as_int32_tensor(paged_kv_indices, device=device)
+        self._paged_kv_last_page_len = as_int32_tensor(
+            paged_kv_last_page_len, device=device
+        )
+        self._page_size = page_size
+        self._causal = causal
+        self._window_left = window_left
+        self._softcap = logits_soft_cap or 0.0
+        self._sm_scale = sm_scale
+        self._planned = True
+
+    def begin_forward(self, *args, **kwargs) -> None:
+        self.plan(*args, **kwargs)
+
+    def run(
+        self,
+        q: torch.Tensor,
+        paged_kv_cache: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+        *,
+        out: torch.Tensor | None = None,
+        lse: torch.Tensor | None = None,
+        return_lse: bool = False,
+        **kwargs,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        del kwargs
+        if not self._planned:
+            raise RuntimeError("plan() must be called before run()")
+
+        k_cache, v_cache = unpack_paged_kv_cache(paged_kv_cache)
+        page_table, cache_seqlens = build_paged_metadata(
+            indptr=self._paged_kv_indptr,
+            indices=self._paged_kv_indices,
+            last_page_len=self._paged_kv_last_page_len,
+            page_size=self._page_size,
+            device=q.device,
+        )
+        q_lengths = self._qo_indptr[1:] - self._qo_indptr[:-1]
+        max_seqlen_q = int(q_lengths.max().item()) if q_lengths.numel() else 0
+        result = flash_attn_with_kvcache(
+            q,
+            k_cache,
+            v_cache,
+            cache_seqlens=cache_seqlens,
+            page_table=page_table,
+            cu_seqlens_q=self._qo_indptr,
+            max_seqlen_q=max_seqlen_q,
+            softmax_scale=self._sm_scale,
+            causal=self._causal,
+            window_size=make_window_size(self._window_left),
+            softcap=self._softcap,
+            return_softmax_lse=return_lse or lse is not None,
+        )
+        if return_lse or lse is not None:
+            attention, attention_lse = result
+            attention_lse = attention_lse.transpose(0, 1).contiguous()
+        else:
+            attention = result
+            attention_lse = None
+        if out is not None:
+            out.copy_(attention)
+            attention = out
+        if lse is not None:
+            lse.copy_(attention_lse)
+        if not return_lse:
+            return attention
+        return attention, attention_lse
+
+    def forward(self, *args, **kwargs):
+        return self.run(*args, **kwargs)
 
     def end_forward(self) -> None:
         return None
