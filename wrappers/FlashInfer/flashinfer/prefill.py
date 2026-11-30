@@ -397,6 +397,7 @@ class BatchPrefillWithPagedKVCacheWrapper:
             last_page_len=self._paged_kv_last_page_len,
             page_size=self._page_size,
             device=device,
+            detect_uniform=True,
         )
         self._planned = True
 

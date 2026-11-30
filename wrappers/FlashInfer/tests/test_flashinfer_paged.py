@@ -38,10 +38,7 @@ def test_paged_prefill_builds_page_table_and_returns_lse(monkeypatch) -> None:
 
     attention, lse = wrapper.run(q, (k_cache, v_cache), return_lse=True)
 
-    assert torch.equal(
-        captured["page_table"],
-        torch.tensor([[0, 3, 0, 0], [1, 2, 0, 0]]),
-    )
+    assert torch.equal(captured["page_table"], torch.tensor([[0, 3], [1, 2]]))
     assert torch.equal(captured["cache_seqlens"], torch.tensor([4, 4]))
     assert captured["max_seqlen_q"] == 2
     assert attention.shape == q.shape

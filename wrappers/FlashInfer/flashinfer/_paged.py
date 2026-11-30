@@ -33,6 +33,7 @@ def build_paged_metadata(
     last_page_len: torch.Tensor,
     page_size: int,
     device: torch.device,
+    detect_uniform: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     build_device = torch.device("cpu")
     indptr = as_int32_tensor(indptr, device=build_device)
@@ -44,6 +45,22 @@ def build_paged_metadata(
         raise ValueError("paged_kv_indptr length must equal batch_size + 1")
 
     page_lengths = indptr[1:] - indptr[:-1]
+    if (
+        detect_uniform
+        and batch_size
+        and bool(torch.all(page_lengths == page_lengths[0]).item())
+    ):
+        pages_per_sequence = int(page_lengths[0].item())
+        total_pages = batch_size * pages_per_sequence
+        page_table = indices[:total_pages].reshape(batch_size, pages_per_sequence)
+        cache_seqlens = ((page_lengths - 1) * page_size + last_page_len).contiguous()
+        return (
+            page_table.to(device=device, non_blocking=True).contiguous(),
+            cache_seqlens.to(device=device, non_blocking=True).contiguous(),
+        )
+    else:
+        pass
+
     max_pages = indices.numel()
     page_table = torch.zeros(
         (batch_size, max_pages),

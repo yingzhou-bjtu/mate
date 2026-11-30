@@ -129,6 +129,7 @@ def benchmark_prefill(args: argparse.Namespace) -> list[dict[str, object]]:
             last_page_len=case["last_page_len"],
             page_size=args.page_size,
             device=case["q"].device,
+            detect_uniform=True,
         )
         q_lengths = case["qo_indptr"][1:] - case["qo_indptr"][:-1]
         max_seqlen_q = int(q_lengths.max().item()) if q_lengths.numel() else 0
@@ -169,6 +170,7 @@ def benchmark_prefill(args: argparse.Namespace) -> list[dict[str, object]]:
                         last_page_len=case["last_page_len"],
                         page_size=args.page_size,
                         device=case["q"].device,
+                        detect_uniform=True,
                     ),
                     warmup=args.warmup,
                     iterations=args.iterations,
