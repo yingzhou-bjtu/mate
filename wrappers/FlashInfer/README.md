@@ -236,6 +236,44 @@ The wrapper delegates the merge computation to MATE's existing
 `merge_state_in_place` also accepts a boolean `[seq_len]` mask for graph-safe
 conditional updates.
 
+## Ragged prefill API
+
+`BatchPrefillWithRaggedKVCacheWrapper` provides the FlashInfer ragged prefill
+contract while delegating attention to MATE's FA3-compatible varlen mainloop:
+
+```python
+from flashinfer.prefill import BatchPrefillWithRaggedKVCacheWrapper
+```
+
+The supported subset accepts packed `[tokens, heads, head_dim]` Q/K/V tensors,
+uses `qo_indptr` and `kv_indptr` for variable sequence lengths, and supports
+causal attention, sliding windows, softcapping, and optional output LSE.
+
+Custom masks, RoPE inside the prefill wrapper, prefix metadata, and legacy
+positional `run` arguments are not supported in this compatibility layer.
+
+## Paged prefill and decode APIs
+
+The paged wrappers implement the FlashInfer planning and execution contract on
+top of MATE's paged FA3-compatible kernel:
+
+```python
+from flashinfer import (
+    BatchDecodeWithPagedKVCacheWrapper,
+    BatchPrefillWithPagedKVCacheWrapper,
+    fast_decode_plan,
+)
+```
+
+The supported subset uses `NHD` cache layout, accepts either separate K/V caches
+or a combined cache, and derives the page table and cache sequence lengths from
+`indptr`, `indices`, and `last_page_len`. Paged prefill supports packed
+`qo_indptr`, causal attention, sliding windows, softcapping, output buffers, and
+optional LSE. Paged decode supports one query token per sequence.
+
+Custom masks, positional encoding inside the wrapper, `HND` cache layout, and
+graph-captured metadata updates are not supported.
+
 ## Mamba / SSD APIs
 
 ```python

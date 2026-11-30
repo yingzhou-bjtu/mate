@@ -7,10 +7,15 @@ from . import gemm as gemm
 from . import mamba as mamba
 from . import mla as mla
 from . import norm as norm
+from . import prefill as prefill
 from . import rope as rope
 from .cascade import merge_state as merge_state
 from .cascade import merge_state_in_place as merge_state_in_place
 from .cascade import merge_states as merge_states
+from .decode import (
+    BatchDecodeWithPagedKVCacheWrapper as BatchDecodeWithPagedKVCacheWrapper,
+)
+from .decode import fast_decode_plan as fast_decode_plan
 from .gemm import bmm_bf16 as bmm_bf16
 from .gemm import bmm_fp8 as bmm_fp8
 from .norm import fused_add_rmsnorm as fused_add_rmsnorm
@@ -35,6 +40,12 @@ from .norm import layernorm as layernorm
 from .norm import layernorm_quant as layernorm_quant
 from .norm import rmsnorm as rmsnorm
 from .norm import rmsnorm_quant as rmsnorm_quant
+from .prefill import (
+    BatchPrefillWithPagedKVCacheWrapper as BatchPrefillWithPagedKVCacheWrapper,
+)
+from .prefill import (
+    BatchPrefillWithRaggedKVCacheWrapper as BatchPrefillWithRaggedKVCacheWrapper,
+)
 
 try:
     from ._build_meta import __git_version__ as __git_version__
@@ -70,6 +81,9 @@ __version__ = _load_version()
 __all__ = [
     "__git_version__",
     "__version__",
+    "BatchDecodeWithPagedKVCacheWrapper",
+    "BatchPrefillWithPagedKVCacheWrapper",
+    "BatchPrefillWithRaggedKVCacheWrapper",
     "bmm_bf16",
     "bmm_fp8",
     "cascade",
@@ -82,6 +96,7 @@ __all__ = [
     "fused_dit_residual_layernorm_scale_shift",
     "fused_qk_rmsnorm_rope",
     "fused_rmsnorm_silu",
+    "fast_decode_plan",
     "gemm",
     "gemma_fused_add_rmsnorm",
     "gemma_rmsnorm",
@@ -92,6 +107,7 @@ __all__ = [
     "merge_states",
     "mla",
     "norm",
+    "prefill",
     "rope",
     "rmsnorm",
     "rmsnorm_quant",
