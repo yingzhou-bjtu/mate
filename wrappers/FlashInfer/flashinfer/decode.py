@@ -33,7 +33,8 @@ class BatchDecodeWithPagedKVCacheWrapper:
     ) -> None:
         if kv_layout != "NHD":
             raise NotImplementedError("MATE paged decode currently supports NHD")
-        del float_workspace_buffer, use_cuda_graph, use_tensor_cores, backend, kwargs
+        self._device = float_workspace_buffer.device
+        del use_cuda_graph, use_tensor_cores, backend, kwargs
         self._indptr_buf = indptr_buf
         self._indices_buf = indices_buf
         self._last_page_len_buf = last_page_len_buf
@@ -67,7 +68,7 @@ class BatchDecodeWithPagedKVCacheWrapper:
                 "MATE paged decode does not apply positional encoding"
             )
 
-        device = indices.device
+        device = self._device
         self._indptr = as_int32_tensor(indptr, device=device)
         self._indices = as_int32_tensor(indices, device=device)
         self._last_page_len = as_int32_tensor(last_page_len, device=device)
@@ -75,6 +76,13 @@ class BatchDecodeWithPagedKVCacheWrapper:
         self._window_left = window_left
         self._softcap = logits_soft_cap or 0.0
         self._sm_scale = sm_scale
+        self._page_table, self._cache_seqlens = build_paged_metadata(
+            indptr=self._indptr,
+            indices=self._indices,
+            last_page_len=self._last_page_len,
+            page_size=self._page_size,
+            device=device,
+        )
         self._planned = True
 
     def begin_forward(self, *args, **kwargs) -> None:
@@ -96,23 +104,18 @@ class BatchDecodeWithPagedKVCacheWrapper:
         del kwargs
         if not self._planned:
             raise RuntimeError("plan() must be called before run()")
+        if q.device != self._device:
+            raise ValueError("query device must match the planning workspace device")
 
         if q.ndim == 3:
             q = q.unsqueeze(1)
         k_cache, v_cache = unpack_paged_kv_cache(paged_kv_cache)
-        page_table, cache_seqlens = build_paged_metadata(
-            indptr=self._indptr,
-            indices=self._indices,
-            last_page_len=self._last_page_len,
-            page_size=self._page_size,
-            device=q.device,
-        )
         result = flash_attn_with_kvcache(
             q,
             k_cache,
             v_cache,
-            cache_seqlens=cache_seqlens,
-            page_table=page_table,
+            cache_seqlens=self._cache_seqlens,
+            page_table=self._page_table,
             softmax_scale=self._sm_scale,
             causal=False,
             window_size=make_window_size(self._window_left),

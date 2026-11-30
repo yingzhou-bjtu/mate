@@ -342,7 +342,8 @@ class BatchPrefillWithPagedKVCacheWrapper:
     ) -> None:
         if kv_layout != "NHD":
             raise NotImplementedError("MATE paged prefill currently supports NHD")
-        del float_workspace_buffer, use_cuda_graph, use_tensor_cores, backend, kwargs
+        self._device = float_workspace_buffer.device
+        del use_cuda_graph, use_tensor_cores, backend, kwargs
         self._qo_indptr_buf = qo_indptr_buf
         self._paged_kv_indptr_buf = paged_kv_indptr_buf
         self._paged_kv_indices_buf = paged_kv_indices_buf
@@ -376,7 +377,7 @@ class BatchPrefillWithPagedKVCacheWrapper:
                 "MATE paged prefill does not apply positional encoding"
             )
 
-        device = qo_indptr.device
+        device = self._device
         self._qo_indptr = as_int32_tensor(qo_indptr, device=device)
         self._paged_kv_indptr = as_int32_tensor(paged_kv_indptr, device=device)
         self._paged_kv_indices = as_int32_tensor(paged_kv_indices, device=device)
@@ -388,6 +389,15 @@ class BatchPrefillWithPagedKVCacheWrapper:
         self._window_left = window_left
         self._softcap = logits_soft_cap or 0.0
         self._sm_scale = sm_scale
+        q_lengths = self._qo_indptr[1:] - self._qo_indptr[:-1]
+        self._max_seqlen_q = int(q_lengths.max().item()) if q_lengths.numel() else 0
+        self._page_table, self._cache_seqlens = build_paged_metadata(
+            indptr=self._paged_kv_indptr,
+            indices=self._paged_kv_indices,
+            last_page_len=self._paged_kv_last_page_len,
+            page_size=self._page_size,
+            device=device,
+        )
         self._planned = True
 
     def begin_forward(self, *args, **kwargs) -> None:
@@ -406,25 +416,18 @@ class BatchPrefillWithPagedKVCacheWrapper:
         del kwargs
         if not self._planned:
             raise RuntimeError("plan() must be called before run()")
+        if q.device != self._device:
+            raise ValueError("query device must match the planning workspace device")
 
         k_cache, v_cache = unpack_paged_kv_cache(paged_kv_cache)
-        page_table, cache_seqlens = build_paged_metadata(
-            indptr=self._paged_kv_indptr,
-            indices=self._paged_kv_indices,
-            last_page_len=self._paged_kv_last_page_len,
-            page_size=self._page_size,
-            device=q.device,
-        )
-        q_lengths = self._qo_indptr[1:] - self._qo_indptr[:-1]
-        max_seqlen_q = int(q_lengths.max().item()) if q_lengths.numel() else 0
         result = flash_attn_with_kvcache(
             q,
             k_cache,
             v_cache,
-            cache_seqlens=cache_seqlens,
-            page_table=page_table,
+            cache_seqlens=self._cache_seqlens,
+            page_table=self._page_table,
             cu_seqlens_q=self._qo_indptr,
-            max_seqlen_q=max_seqlen_q,
+            max_seqlen_q=self._max_seqlen_q,
             softmax_scale=self._sm_scale,
             causal=self._causal,
             window_size=make_window_size(self._window_left),

@@ -34,33 +34,39 @@ def build_paged_metadata(
     page_size: int,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    indptr = as_int32_tensor(indptr, device=device)
-    indices = as_int32_tensor(indices, device=device)
-    last_page_len = as_int32_tensor(last_page_len, device=device)
+    build_device = torch.device("cpu")
+    indptr = as_int32_tensor(indptr, device=build_device)
+    indices = as_int32_tensor(indices, device=build_device)
+    last_page_len = as_int32_tensor(last_page_len, device=build_device)
 
     batch_size = last_page_len.numel()
     if indptr.numel() != batch_size + 1:
         raise ValueError("paged_kv_indptr length must equal batch_size + 1")
 
     page_lengths = indptr[1:] - indptr[:-1]
-    total_pages = int(indptr[-1].item())
-    max_pages = int(page_lengths.max().item()) if batch_size else 0
+    max_pages = indices.numel()
     page_table = torch.zeros(
         (batch_size, max_pages),
         dtype=torch.int32,
-        device=device,
+        device=build_device,
     )
+    rows = torch.repeat_interleave(
+        torch.arange(batch_size, dtype=torch.int32, device=build_device),
+        page_lengths,
+    )
+    total_pages = rows.numel()
     if total_pages:
-        rows = torch.repeat_interleave(
-            torch.arange(batch_size, dtype=torch.int32, device=device),
-            page_lengths,
-        )
         starts = torch.repeat_interleave(indptr[:-1], page_lengths)
-        columns = torch.arange(total_pages, dtype=torch.int32, device=device) - starts
+        columns = (
+            torch.arange(total_pages, dtype=torch.int32, device=build_device) - starts
+        )
         page_table[rows, columns] = indices[:total_pages]
 
     cache_seqlens = (page_lengths - 1) * page_size + last_page_len
-    return page_table.contiguous(), cache_seqlens.contiguous()
+    return (
+        page_table.to(device=device, non_blocking=True).contiguous(),
+        cache_seqlens.to(device=device, non_blocking=True).contiguous(),
+    )
 
 
 def make_window_size(window_left: int) -> tuple[int, int]:
