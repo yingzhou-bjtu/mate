@@ -271,6 +271,9 @@ or a combined cache, and derives the page table and cache sequence lengths from
 `qo_indptr`, causal attention, sliding windows, softcapping, output buffers, and
 optional LSE. Paged decode supports one query token per sequence.
 
+Planning metadata is cached, so call `plan()` or `begin_forward()` again whenever
+`qo_indptr`, `indptr`, `indices`, or `last_page_len` changes.
+
 Custom masks, positional encoding inside the wrapper, `HND` cache layout, and
 graph-captured metadata updates are not supported.
 
